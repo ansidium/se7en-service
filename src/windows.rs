@@ -1180,34 +1180,6 @@ impl WindowsTransactionPlatform {
     fn target_key(root: &RegisteredRoot, relative_path: &str) -> String {
         format!("{}\0{relative_path}", root.root_id())
     }
-
-    fn verify_launcher_payloads(
-        &self,
-        entries: &[FileEntry],
-        allowed_thumbprints: &[String],
-    ) -> Result<()> {
-        let files = self.staging_files.lock().map_err(|_| {
-            MaintenanceError::new(
-                ErrorCode::TransactionState,
-                "staging handle map is poisoned",
-            )
-        })?;
-        for entry in entries.iter().filter(|entry| {
-            Path::new(&entry.path)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-        }) {
-            let file = files.get(&entry.path).ok_or_else(|| {
-                MaintenanceError::new(
-                    ErrorCode::StagingInvalid,
-                    "launcher executable was not pre-opened as the caller",
-                )
-            })?;
-            verify_authenticode_signer(file, allowed_thumbprints)?;
-        }
-        Ok(())
-    }
 }
 
 fn verify_authenticode_signer(file: &File, allowed_thumbprints: &[String]) -> Result<()> {
@@ -3808,7 +3780,6 @@ struct PrepareWork {
     staging_path: PathBuf,
     owner_sid: String,
     data_directory: PathBuf,
-    authenticode_signer_thumbprints: Vec<String>,
 }
 
 struct PreparedOutcome {
@@ -3857,9 +3828,6 @@ fn run_prepare(pipe: HANDLE, work: PrepareWork) -> Result<PreparedOutcome> {
             ErrorCode::RootUnauthorized,
             "caller token changed while opening staging handles",
         ));
-    }
-    if work.root.root_kind() == crate::protocol::RootKind::Launcher {
-        platform.verify_launcher_payloads(files, &work.authenticode_signer_thumbprints)?;
     }
     let policy = TransactionPolicy::new(&work.data_directory, Arc::new(platform))?;
     let prepared = prepare_file_set(&work.manifest, &work.root, &work.staging_path, policy)?;
@@ -4164,10 +4132,6 @@ fn process_request(
                 },
             )?;
             return Ok(Dispatch::Prepare(Box::new(PrepareWork {
-                authenticode_signer_thumbprints: keyring
-                    .keyring()
-                    .authenticode_signer_thumbprints
-                    .clone(),
                 data_directory: state.data_directory.clone(),
                 manifest,
                 owner_sid: caller.sid().to_owned(),

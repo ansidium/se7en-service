@@ -1,12 +1,14 @@
 //! User-token launcher updates. No SCM, registry registration, ACL change or elevation.
-//! Signed metadata and payloads use the same trust chain as the service. Existing files
+//! Signed metadata and payloads use the same trust chain as the service: the offline root
+//! signs the keyring, a release key signs the FileSet, and the FileSet pins every byte.
+//! Authenticode is not consulted, so unsigned or re-certified builds update alike. Existing files
 //! use ReplaceFileW so the launcher filename survives a helper crash; the durable journal
 //! restores an interrupted group before WebView/companion files are loaded again.
 
 use super::*;
 use crate::{
     FileSetAcceptance, GenerationRecord, PreparedJob, TransactionPolicy, VerifiedFileSet,
-    commit_file_set, prepare_file_set, recover_incomplete_with_policy,
+    commit_file_set, prepare_file_set, recover_incomplete_with_policy, verify_keyring_with_root,
 };
 use std::io::Take;
 use windows::Win32::Storage::FileSystem::{
@@ -187,6 +189,7 @@ struct DirectContext {
     root: RegisteredRoot,
     launcher: String,
     directory: PathBuf,
+    trust_anchor: [u8; 32],
     _lock: File,
 }
 
@@ -199,6 +202,11 @@ struct AcceptedRelease {
 
 impl DirectContext {
     fn open(launcher_path: &Path) -> Result<Self> {
+        Self::open_with_root(launcher_path, crate::OFFLINE_ROOT_PUBLIC_KEY)
+    }
+
+    /// Tests pass their own root; production always uses the embedded offline root.
+    fn open_with_root(launcher_path: &Path, trust_anchor: [u8; 32]) -> Result<Self> {
         let (root, launcher) = launcher_identity(launcher_path)?;
         let directory = root.canonical_path().join(DIRECT_DIRECTORY);
         let Some((_locks, _parent)) =
@@ -230,6 +238,7 @@ impl DirectContext {
             root,
             launcher,
             directory,
+            trust_anchor,
             _lock: lock,
         })
     }
@@ -256,18 +265,9 @@ impl DirectContext {
             KeyringAcceptance::default()
         };
         let bytes = read_bounded(keyring_path)?;
-        let verified = verify_keyring(&bytes, acceptance)?;
-        // A helper which is not signed by an authorized publisher must not mutate files,
-        // even when somebody invokes it directly instead of through the launcher.
-        let executable = std::env::current_exe()
-            .map_err(|_| error(ErrorCode::TrustSignature, "updater identity is unavailable"))?;
-        let file = File::open(executable).map_err(|_| {
-            error(
-                ErrorCode::TrustSignature,
-                "updater identity cannot be opened",
-            )
-        })?;
-        verify_authenticode_signer(&file, &verified.keyring().authenticode_signer_thumbprints)?;
+        // The helper runs with the caller's own token, so checking its own image would not
+        // stop anyone; the launcher pins this helper by our key before it starts it.
+        let verified = verify_keyring_with_root(&bytes, acceptance, &self.trust_anchor)?;
         Ok((bytes, verified))
     }
 
@@ -281,11 +281,12 @@ impl DirectContext {
             2 * MAX_DIRECT_MANIFEST,
         )?;
         let keyring =
-            verify_keyring(
+            verify_keyring_with_root(
                 &crate::canonical_json(&serde_json::to_value(cache.keyring).map_err(|_| {
                     error(ErrorCode::JsonInvalid, "cached keyring cannot be encoded")
                 })?)?,
                 KeyringAcceptance::default(),
+                &self.trust_anchor,
             )?;
         let manifest =
             verify_file_set(
@@ -395,7 +396,20 @@ pub fn prepare_direct_launcher_update(
     keyring_path: &Path,
     staging: &Path,
 ) -> Result<PreparedDirectUpdate> {
-    let context = DirectContext::open(launcher_path)?;
+    prepare_in_context(
+        DirectContext::open(launcher_path)?,
+        manifest_path,
+        keyring_path,
+        staging,
+    )
+}
+
+fn prepare_in_context(
+    context: DirectContext,
+    manifest_path: &Path,
+    keyring_path: &Path,
+    staging: &Path,
+) -> Result<PreparedDirectUpdate> {
     let (_keyring_bytes, keyring) = context.trust(keyring_path)?;
     context.recovery()?;
     let previous = if let Some((_, manifest)) = context.accepted_release()? {
@@ -416,16 +430,16 @@ pub fn prepare_direct_launcher_update(
         },
     )?;
     validate_plan(&manifest, &context.launcher)?;
-    let current = open_relative_file(
+    // Only an installed launcher is updated; its own bytes need no signer, the new bytes are
+    // pinned by the FileSet and hashed again in the private journal copy.
+    open_relative_file(
         &context.root,
         &context.launcher,
-        FILE_READ_DATA.0 | FILE_READ_ATTRIBUTES.0,
+        FILE_READ_ATTRIBUTES.0,
         false,
         false,
     )?
     .ok_or_else(|| error(ErrorCode::RootIdentity, "installed launcher is absent"))?;
-    verify_authenticode_signer(&current, &keyring.keyring().authenticode_signer_thumbprints)?;
-    drop(current);
     let staging_handle = open_absolute_directory(staging, false)?;
     let staging_root = final_path_owned(&staging_handle)?;
     let mut handles = BTreeMap::new();
@@ -443,9 +457,6 @@ pub fn prepare_direct_launcher_update(
                 "launcher companion payload is absent",
             )
         })?;
-        if entry.path == context.launcher {
-            verify_authenticode_signer(&file, &keyring.keyring().authenticode_signer_thumbprints)?;
-        }
         handles.insert(entry.path.clone(), file);
     }
     let platform = context.platform(handles);
@@ -925,6 +936,63 @@ mod tests {
             let _ = fs::remove_dir_all(&self.base);
         }
     }
+    const TEST_ROOT_SEED: [u8; 32] = [11; 32];
+    const TEST_RELEASE_SEED: [u8; 32] = [22; 32];
+
+    fn test_keyring(root_seed: [u8; 32], version: u64) -> Vec<u8> {
+        let release = SigningKey::from_bytes(&TEST_RELEASE_SEED);
+        signed(
+            json!({"authenticodeSignerThumbprints":[],
+            "kind":"7launcher-maintenance-keyring-v1", "releaseKeys":[{"keyId":"fixture",
+                "publicKey":lower_hex(&release.verifying_key().to_bytes())}], "schema":1,
+                "version":version}),
+            &SigningKey::from_bytes(&root_seed),
+            crate::KEYRING_SIGNING_DOMAIN,
+        )
+    }
+
+    fn test_file_set(release_seed: [u8; 32], generation: u64, exe: &[u8]) -> Vec<u8> {
+        let files: Vec<_> = [
+            ("Run_fixture.exe", exe),
+            ("WebView2Loader.dll", NEW_DLL),
+            ("7launcher/resources/page.dat", RESOURCE),
+        ]
+        .iter()
+        .map(|(path, bytes)| {
+            json!({"path":path,"size":bytes.len(),"sha256":lower_hex(&crate::sha256(bytes))})
+        })
+        .collect();
+        signed(
+            json!({"files":files,"generation":generation,"keyId":"fixture",
+            "kind":"7launcher-file-set-v1","productId":"fixture-launcher","removeFiles":[],
+            "schema":1}),
+            &SigningKey::from_bytes(&release_seed),
+            crate::FILE_SET_SIGNING_DOMAIN,
+        )
+    }
+
+    impl Fixture {
+        /// Writes a keyring and FileSet as a mirror and the tools folder would hold them.
+        fn publish(&self, name: &str, keyring: &[u8], file_set: &[u8]) -> (PathBuf, PathBuf) {
+            let keyring_path = self.base.join(format!("{name}-keyring-v1.json"));
+            let manifest_path = self.base.join(format!("{name}-file-set-v1.json"));
+            fs::write(&keyring_path, keyring).expect("fixture keyring file");
+            fs::write(&manifest_path, file_set).expect("fixture manifest file");
+            (keyring_path, manifest_path)
+        }
+
+        /// The production prepare path, anchored at the test root instead of the offline root.
+        fn prepare_signed(&self, keyring: &Path, manifest: &Path) -> Result<PreparedDirectUpdate> {
+            let context = DirectContext::open_with_root(
+                &self.root.join("Run_fixture.exe"),
+                SigningKey::from_bytes(&TEST_ROOT_SEED)
+                    .verifying_key()
+                    .to_bytes(),
+            )?;
+            prepare_in_context(context, manifest, keyring, &self.staging)
+        }
+    }
+
     fn signed(mut value: Value, key: &SigningKey, domain: &[u8]) -> Vec<u8> {
         let payload = crate::canonical_json(&value).expect("fixture canonical bytes");
         let signature = key.sign(&crate::signing_message(domain, &payload));
@@ -1184,16 +1252,174 @@ mod tests {
         assert!(!outside.join("page.dat").exists());
     }
     #[test]
-    #[ignore = "requires genuine production keyring in SE7EN_DIRECT_TEST_KEYRING"]
-    fn direct_unsigned_helper_is_rejected_with_genuine_production_keyring() {
-        let path = std::env::var_os("SE7EN_DIRECT_TEST_KEYRING")
-            .expect("production keyring evidence is required");
+    fn direct_unsigned_launcher_pinned_by_our_keys_is_installed() {
+        // The test runner, the old and the new launcher carry no Authenticode signature.
         let f = Fixture::new();
-        let c = f.context();
-        let error = c
-            .trust(Path::new(&path))
-            .expect_err("unsigned test runner cannot mutate production update targets");
+        let (keyring, manifest) = f.publish(
+            "release",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        let prepared = f
+            .prepare_signed(&keyring, &manifest)
+            .expect("own-key prepare");
+        prepared.commit().expect("own-key commit");
+        f.assert_new();
+        assert!(
+            f.root
+                .join(DIRECT_DIRECTORY)
+                .join("accepted-release-v1.json")
+                .exists(),
+            "accepted release floor is recorded"
+        );
+    }
+
+    #[test]
+    fn direct_keyring_from_another_root_is_refused() {
+        // A compromised mirror can serve any keyring, but not one signed by our offline root.
+        let f = Fixture::new();
+        let (keyring, manifest) = f.publish(
+            "foreign-root",
+            &test_keyring([33; 32], 1),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        let error = f
+            .prepare_signed(&keyring, &manifest)
+            .err()
+            .expect("foreign root");
         assert_eq!(error.code(), ErrorCode::TrustSignature);
+        f.assert_old();
+    }
+
+    #[test]
+    fn direct_file_set_from_another_release_key_is_refused() {
+        let f = Fixture::new();
+        let (keyring, manifest) = f.publish(
+            "foreign-release",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set([44; 32], 1, NEW_EXE),
+        );
+        let error = f
+            .prepare_signed(&keyring, &manifest)
+            .err()
+            .expect("foreign release key");
+        assert_eq!(error.code(), ErrorCode::TrustSignature);
+        f.assert_old();
+    }
+
+    #[test]
+    fn direct_replaced_launcher_payload_is_refused() {
+        // Mirror compromise: a valid FileSet served next to other launcher bytes.
+        let f = Fixture::new();
+        // Same size as the signed bytes, so only the SHA-256 tells them apart.
+        fs::write(f.staging.join("Run_fixture.exe"), b"bad launcher fixture").expect("swap");
+        let (keyring, manifest) = f.publish(
+            "swapped",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        let error = f
+            .prepare_signed(&keyring, &manifest)
+            .err()
+            .expect("swapped exe");
+        // The private journal copy fails its signed size/SHA-256 check.
+        assert_eq!(error.code(), ErrorCode::StagingInvalid);
+        f.assert_old();
+    }
+
+    #[test]
+    fn direct_payload_rewritten_after_prepare_does_not_reach_the_root() {
+        // TOCTOU: prepare hashes its private copy, so a later write to the download is ignored.
+        let f = Fixture::new();
+        let (keyring, manifest) = f.publish(
+            "toctou",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        let prepared = f.prepare_signed(&keyring, &manifest).expect("prepare");
+        fs::write(
+            f.staging.join("Run_fixture.exe"),
+            b"rewritten after the check",
+        )
+        .expect("staging is released after prepare");
+        prepared.commit().expect("commit");
+        f.assert_new();
+    }
+
+    #[test]
+    fn direct_older_or_reused_generation_is_refused_after_an_accepted_release() {
+        let f = Fixture::new();
+        let (keyring, newer) = f.publish(
+            "newer",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 2, NEW_EXE),
+        );
+        f.prepare_signed(&keyring, &newer)
+            .expect("newer prepare")
+            .commit()
+            .expect("newer commit");
+        let (_, older) = f.publish("older", &[], &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE));
+        let error = f.prepare_signed(&keyring, &older).err().expect("downgrade");
+        assert_eq!(error.code(), ErrorCode::FileSetRollback);
+        let (_, reused) = f.publish(
+            "reused",
+            &[],
+            &test_file_set(TEST_RELEASE_SEED, 2, b"other bytes, same generation"),
+        );
+        let error = f
+            .prepare_signed(&keyring, &reused)
+            .err()
+            .expect("reused generation");
+        assert_eq!(error.code(), ErrorCode::GenerationConflict);
+        f.assert_new();
+    }
+
+    #[test]
+    fn direct_older_keyring_is_refused_after_an_accepted_release() {
+        let f = Fixture::new();
+        let (keyring, manifest) = f.publish(
+            "keyring-2",
+            &test_keyring(TEST_ROOT_SEED, 2),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        f.prepare_signed(&keyring, &manifest)
+            .expect("prepare")
+            .commit()
+            .expect("commit");
+        let (older, manifest) = f.publish(
+            "keyring-1",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 2, NEW_EXE),
+        );
+        let error = f
+            .prepare_signed(&older, &manifest)
+            .err()
+            .expect("keyring downgrade");
+        assert_eq!(error.code(), ErrorCode::KeyringRollback);
+    }
+
+    #[test]
+    fn direct_junctioned_staging_directory_is_refused() {
+        // Path trick: the download folder itself is a junction to another directory.
+        let f = Fixture::new();
+        let elsewhere = f.base.join("elsewhere");
+        fs::rename(&f.staging, &elsewhere).expect("move staging");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&f.staging)
+            .arg(&elsewhere)
+            .output()
+            .expect("junction tool");
+        assert!(
+            status.status.success(),
+            "junction fixture is required for this test"
+        );
+        let (keyring, manifest) = f.publish(
+            "junction",
+            &test_keyring(TEST_ROOT_SEED, 1),
+            &test_file_set(TEST_RELEASE_SEED, 1, NEW_EXE),
+        );
+        assert!(f.prepare_signed(&keyring, &manifest).is_err());
         f.assert_old();
     }
 }

@@ -71,7 +71,7 @@ use super::{
     open_service_data_directory, program_files_root, provision_service_data_directory,
     read_service_file, recover_service_file_replacement, regular_file_snapshot,
     rename_handle_relative, replace_service_file, token_is_administrator, token_is_elevated,
-    verify_authenticode_signer, verify_candidate_keyring_bytes, wide_null,
+    verify_candidate_keyring_bytes, wide_null,
 };
 
 const INSTALLER_MUTEX_NAME: &str = r"Global\SE7ENServiceInstaller-v1";
@@ -210,7 +210,7 @@ fn install_system_service(
                 supported_previous_binary_relative_path(service, &candidate_image_path)
             })
             .transpose()?;
-        let candidate_binary = stage_candidate_binary(bundle_root, entry, &keyring)?;
+        let candidate_binary = stage_candidate_binary(bundle_root, entry)?;
         let mut platform = WindowsUpgradePlatform::new(
             manager,
             service,
@@ -231,7 +231,7 @@ fn install_system_service(
                     "service release record exists but the SCM service is absent; remove SE7EN Service from Programs and Features and retry",
                 )
             })?;
-            verify_managed_binary(entry, &keyring)?;
+            verify_managed_binary(entry)?;
             ensure_expected_service_config(&service, &candidate_image_path)?;
             start_and_wait(&service, START_TIMEOUT)?;
             verify_running_service(candidate.service_version())?;
@@ -239,7 +239,7 @@ fn install_system_service(
             Ok(EnsureServiceResult::Current)
         }
         UpgradeDecision::Install => {
-            let candidate_binary = stage_candidate_binary(bundle_root, entry, &keyring)?;
+            let candidate_binary = stage_candidate_binary(bundle_root, entry)?;
             let journal =
                 ServiceUpgradeJournal::new(candidate, None, candidate_image_path.clone())?;
             let mut platform = WindowsUpgradePlatform::new(
@@ -268,7 +268,7 @@ fn install_system_service(
             })?;
             let previous_binary_relative_path =
                 supported_previous_binary_relative_path(&service, &candidate_image_path)?;
-            let candidate_binary = stage_candidate_binary(bundle_root, entry, &keyring)?;
+            let candidate_binary = stage_candidate_binary(bundle_root, entry)?;
             let journal =
                 ServiceUpgradeJournal::new(candidate, Some(previous), candidate_image_path)?;
             let mut platform = WindowsUpgradePlatform::new(
@@ -793,7 +793,7 @@ pub fn verify_service_bundle(
             "signed service bundle executable is absent",
         )
     })?;
-    verify_bundle_file(&mut image, entry, &keyring)?;
+    verify_bundle_file(&mut image, entry)?;
     Ok(ServiceBundleEvidence {
         generation: manifest.file_set().generation,
         size: entry.size,
@@ -1073,11 +1073,7 @@ fn validate_service_bundle(manifest: &crate::VerifiedFileSet) -> Result<&crate::
     Ok(&file_set.files[0])
 }
 
-fn stage_candidate_binary(
-    bundle_root: &Path,
-    entry: &crate::FileEntry,
-    keyring: &crate::VerifiedKeyring,
-) -> Result<PathBuf> {
+fn stage_candidate_binary(bundle_root: &Path, entry: &crate::FileEntry) -> Result<PathBuf> {
     if !bundle_root.is_absolute() {
         return Err(MaintenanceError::new(
             ErrorCode::StagingInvalid,
@@ -1097,7 +1093,7 @@ fn stage_candidate_binary(
             "signed service bundle executable is absent",
         )
     })?;
-    verify_bundle_file(&mut source, entry, keyring)?;
+    verify_bundle_file(&mut source, entry)?;
 
     let program_files = program_files_root()?;
     let relative = MANAGED_CANDIDATE_RELATIVE_PATH;
@@ -1108,7 +1104,7 @@ fn stage_candidate_binary(
         false,
         true,
     )? {
-        verify_bundle_file(&mut existing, entry, keyring)?;
+        verify_bundle_file(&mut existing, entry)?;
         return Ok(managed_candidate_binary_path_at(&program_files));
     }
 
@@ -1140,12 +1136,12 @@ fn stage_candidate_binary(
         .map_err(service_upgrade_io)?;
     std::io::copy(&mut source, &mut destination).map_err(service_upgrade_io)?;
     destination.sync_all().map_err(service_upgrade_io)?;
-    verify_bundle_file(&mut destination, entry, keyring)?;
+    verify_bundle_file(&mut destination, entry)?;
     rename_handle_relative(&program_files, &destination, relative, true)?;
     Ok(managed_candidate_binary_path_at(&program_files))
 }
 
-fn verify_managed_binary(entry: &crate::FileEntry, keyring: &crate::VerifiedKeyring) -> Result<()> {
+fn verify_managed_binary(entry: &crate::FileEntry) -> Result<()> {
     let program_files = program_files_root()?;
     let mut binary = open_relative_file(
         &program_files,
@@ -1160,7 +1156,7 @@ fn verify_managed_binary(entry: &crate::FileEntry, keyring: &crate::VerifiedKeyr
             "fixed managed service executable is absent",
         )
     })?;
-    verify_bundle_file(&mut binary, entry, keyring)
+    verify_bundle_file(&mut binary, entry)
 }
 
 fn activate_staged_service_binary(previous_relative_path: Option<&str>) -> Result<()> {
@@ -1299,11 +1295,9 @@ fn delete_managed_file_at(program_files: &Path, relative: &str) -> Result<()> {
     delete_by_handle(&file)
 }
 
-fn verify_bundle_file(
-    file: &mut File,
-    entry: &crate::FileEntry,
-    keyring: &crate::VerifiedKeyring,
-) -> Result<()> {
+/// The signed service FileSet pins the exact bytes; the executable needs no Authenticode
+/// signer, so a release without a code-signing certificate installs like a signed one.
+fn verify_bundle_file(file: &mut File, entry: &crate::FileEntry) -> Result<()> {
     if regular_file_snapshot(file)?.size != entry.size {
         return Err(MaintenanceError::new(
             ErrorCode::FileSetHash,
@@ -1318,7 +1312,7 @@ fn verify_bundle_file(
             "service bundle executable SHA-256 does not match FileSet v1",
         ));
     }
-    verify_authenticode_signer(file, &keyring.keyring().authenticode_signer_thumbprints)
+    Ok(())
 }
 
 fn hash_open_file(file: &mut File) -> Result<[u8; 32]> {

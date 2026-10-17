@@ -40,8 +40,12 @@ the service.
   Registry operations use registered scopes and explicit value allowlists.
 - Transactions journal their progress and support recovery. Service upgrades
   validate the local bundle, check health, and support rollback.
-- Authenticode checks use local trust information without online revocation
-  retrieval. They do not provide a live certificate-revocation check.
+- Executables are trusted by those signed digests, not by their Authenticode
+  signature: since 1.0.5 an unsigned launcher or service release installs like
+  a signed one, and a new code-signing certificate needs no keyring change.
+  Authenticode remains for Windows and antivirus reputation. The only signer
+  check left compares the legacy CDN service setup with the manager, using local
+  trust information without online revocation retrieval.
 
 The implementation is in [`src/`](src/); the wire contract is in
 [`src/protocol.rs`](src/protocol.rs). See [SECURITY.md](SECURITY.md) for reporting

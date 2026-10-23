@@ -763,7 +763,7 @@ pub fn verify_service_bundle(
     if !bundle_root.is_absolute() {
         return Err(MaintenanceError::new(
             ErrorCode::StagingInvalid,
-            "service bundle root must be absolute",
+            "service files directory must be absolute",
         ));
     }
     let keyring_bytes = read_service_file(keyring_path, MAX_MANIFEST_BYTES)?;
@@ -790,7 +790,7 @@ pub fn verify_service_bundle(
     .ok_or_else(|| {
         MaintenanceError::new(
             ErrorCode::StagingInvalid,
-            "signed service bundle executable is absent",
+            "signed service executable is absent",
         )
     })?;
     verify_bundle_file(&mut image, entry)?;
@@ -1067,7 +1067,7 @@ fn validate_service_bundle(manifest: &crate::VerifiedFileSet) -> Result<&crate::
     {
         return Err(MaintenanceError::new(
             ErrorCode::ProductMismatch,
-            "service bundle must contain only the fixed maintenance service executable",
+            "service files must contain only the fixed maintenance service executable",
         ));
     }
     Ok(&file_set.files[0])
@@ -1077,7 +1077,7 @@ fn stage_candidate_binary(bundle_root: &Path, entry: &crate::FileEntry) -> Resul
     if !bundle_root.is_absolute() {
         return Err(MaintenanceError::new(
             ErrorCode::StagingInvalid,
-            "service bundle root must be absolute",
+            "service files directory must be absolute",
         ));
     }
     let mut source = open_relative_file(
@@ -1090,7 +1090,7 @@ fn stage_candidate_binary(bundle_root: &Path, entry: &crate::FileEntry) -> Resul
     .ok_or_else(|| {
         MaintenanceError::new(
             ErrorCode::StagingInvalid,
-            "signed service bundle executable is absent",
+            "signed service executable is absent",
         )
     })?;
     verify_bundle_file(&mut source, entry)?;
@@ -1301,7 +1301,7 @@ fn verify_bundle_file(file: &mut File, entry: &crate::FileEntry) -> Result<()> {
     if regular_file_snapshot(file)?.size != entry.size {
         return Err(MaintenanceError::new(
             ErrorCode::FileSetHash,
-            "service bundle executable size does not match FileSet v1",
+            "service executable size does not match FileSet v1",
         ));
     }
     let actual = hash_open_file(file)?;
@@ -1309,7 +1309,7 @@ fn verify_bundle_file(file: &mut File, entry: &crate::FileEntry) -> Result<()> {
     if actual != expected {
         return Err(MaintenanceError::new(
             ErrorCode::FileSetHash,
-            "service bundle executable SHA-256 does not match FileSet v1",
+            "service executable SHA-256 does not match FileSet v1",
         ));
     }
     Ok(())

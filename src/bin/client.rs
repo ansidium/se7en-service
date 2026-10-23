@@ -338,7 +338,7 @@ mod windows_client {
                 None
             }
             Some("ensure-service") => {
-                let bundle_root = required_path(&mut arguments, "service bundle directory")?;
+                let bundle_root = required_path(&mut arguments, "service files directory")?;
                 let manifest = required_path(&mut arguments, "service FileSet manifest")?;
                 let keyring = required_path(&mut arguments, "signed keyring")?;
                 ensure_finished(arguments)?;
@@ -377,8 +377,9 @@ mod windows_client {
                 );
                 None
             }
-            Some("verify-service-bundle") => {
-                let bundle_root = required_path(&mut arguments, "service bundle directory")?;
+            // The former name stays for callers in released installers and launchers.
+            Some("verify-service-files" | "verify-service-bundle") => {
+                let bundle_root = required_path(&mut arguments, "service files directory")?;
                 let manifest = required_path(&mut arguments, "service FileSet manifest")?;
                 let keyring = required_path(&mut arguments, "signed keyring")?;
                 ensure_finished(arguments)?;
@@ -778,7 +779,7 @@ mod windows_client {
     }
 
     fn usage() -> String {
-        "usage: Se7enServiceManager <status|root-status|registry-scope-status|register-root|unregister-root|register-registry-scope|unregister-registry-scope|apply-registry-set|prepare|commit|job-status|wait-commit-restart|ensure-service|service-compatible|unpack-service-setup|verify-service-setup|verify-service-bundle|uninstall-service> ...".to_owned()
+        "usage: Se7enServiceManager <status|root-status|registry-scope-status|register-root|unregister-root|register-registry-scope|unregister-registry-scope|apply-registry-set|prepare|commit|job-status|wait-commit-restart|ensure-service|service-compatible|unpack-service-setup|verify-service-setup|verify-service-files|uninstall-service> ...".to_owned()
     }
 
     #[cfg(test)]

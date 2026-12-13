@@ -8,6 +8,8 @@
 //! typed maintenance operations.
 
 mod direct_update;
+#[cfg(test)]
+mod response_golden;
 pub use direct_update::{
     PreparedDirectUpdate, prepare_direct_launcher_update, recover_direct_launcher_update,
     verify_direct_launcher_plan,
@@ -3851,12 +3853,133 @@ fn finish_prepare(state: &mut ServiceState, outcome: PreparedOutcome) -> Result<
         owner_sid: outcome.owner_sid,
         state: ActiveJobState::Prepared(Box::new(outcome.prepared)),
     });
-    Ok(serde_json::json!({
+    Ok(prepare_response(&job_id))
+}
+
+// Keep response construction independent of the authenticated pipe and mutations.
+fn prepare_response(job_id: &str) -> serde_json::Value {
+    serde_json::json!({
         "jobId": job_id,
         "ok": true,
         "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
         "state": "prepared",
-    }))
+    })
+}
+
+fn status_response(scope_count: usize, root_count: usize) -> serde_json::Value {
+    serde_json::json!({
+        "capabilities": ["file-set-v1", "registry-set-v1"],
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "registeredRegistryScopeCount": scope_count,
+        "registeredRootCount": root_count,
+        "serviceVersion": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn root_status_response(root_id: &str, root: &RegisteredRoot) -> serde_json::Value {
+    serde_json::json!({
+        "capabilities": ["file-set-v1", "registry-set-v1"],
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "registeredRoot": {
+            "path": root.canonical_path(),
+            "productId": root.product_id(),
+            "rootId": root_id,
+            "rootKind": root.root_kind(),
+        },
+        "serviceVersion": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn scope_status_response(scope_id: &str, scope: &RegisteredRegistryScope) -> serde_json::Value {
+    serde_json::json!({
+        "capabilities": ["file-set-v1", "registry-set-v1"],
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "registeredRegistryScope": {
+            "allowedValues": scope.allowed_values(),
+            "hive": "localMachine",
+            "productId": scope.product_id(),
+            "scopeId": scope_id,
+            "subkey": scope.subkey(),
+            "view": scope.view(),
+        },
+        "serviceVersion": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn root_change_response(root_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "rootId": root_id,
+    })
+}
+
+fn scope_change_response(scope_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "scopeId": scope_id,
+    })
+}
+
+fn registry_set_response(
+    scope_id: &str,
+    generation: u64,
+    applied_values: usize,
+) -> serde_json::Value {
+    serde_json::json!({
+        "appliedValues": applied_values,
+        "generation": generation,
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "scopeId": scope_id,
+        "state": "committed",
+    })
+}
+
+fn prepared_job_status_response(job_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "completedOperations": 0,
+        "jobId": job_id,
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "state": "prepared",
+        "totalOperations": 1,
+    })
+}
+
+fn committing_response(job_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "completedOperations": 0,
+        "jobId": job_id,
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "state": "committing",
+        "totalOperations": 1,
+    })
+}
+
+fn completed_job_response(
+    job_id: &str,
+    job_state: &str,
+    cleanup_pending: bool,
+    error: Option<ErrorCode>,
+    generation: Option<u64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "cleanupPending": cleanup_pending,
+        "completedOperations": 1,
+        "error": error.map(ErrorCode::as_str),
+        "generation": generation,
+        "jobId": job_id,
+        "ok": true,
+        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
+        "state": job_state,
+        "totalOperations": 1,
+    })
 }
 
 fn maintenance_error_response(error: &MaintenanceError) -> serde_json::Value {
@@ -3895,54 +4018,17 @@ fn process_request(
         active_owner,
     )?;
     let response = match (request, authorization) {
-        (Request::GetStatus { .. }, AuthorizedRequest::GetStatus) => Ok(serde_json::json!({
-            "capabilities": [
-                "file-set-v1",
-                "registry-set-v1"
-            ],
-            "ok": true,
-            "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-            "registeredRegistryScopeCount": state.registry_scopes.owned_scope_count(caller.sid()),
-            "registeredRootCount": state.roots.accessible_root_count(caller.sid()),
-            "serviceVersion": env!("CARGO_PKG_VERSION"),
-        })),
+        (Request::GetStatus { .. }, AuthorizedRequest::GetStatus) => Ok(status_response(
+            state.registry_scopes.owned_scope_count(caller.sid()),
+            state.roots.accessible_root_count(caller.sid()),
+        )),
         (Request::GetRootStatus { root_id, .. }, AuthorizedRequest::GetRootStatus { root }) => {
-            Ok(serde_json::json!({
-                "capabilities": [
-                    "file-set-v1",
-                    "registry-set-v1"
-                ],
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "registeredRoot": {
-                    "path": root.canonical_path(),
-                    "productId": root.product_id(),
-                    "rootId": root_id,
-                    "rootKind": root.root_kind(),
-                },
-                "serviceVersion": env!("CARGO_PKG_VERSION"),
-            }))
+            Ok(root_status_response(&root_id, &root))
         }
         (
             Request::GetRegistryScopeStatus { scope_id, .. },
             AuthorizedRequest::GetRegistryScopeStatus { scope },
-        ) => Ok(serde_json::json!({
-            "capabilities": [
-                "file-set-v1",
-                "registry-set-v1"
-            ],
-            "ok": true,
-            "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-            "registeredRegistryScope": {
-                "allowedValues": scope.allowed_values(),
-                "hive": "localMachine",
-                "productId": scope.product_id(),
-                "scopeId": scope_id,
-                "subkey": scope.subkey(),
-                "view": scope.view(),
-            },
-            "serviceVersion": env!("CARGO_PKG_VERSION"),
-        })),
+        ) => Ok(scope_status_response(&scope_id, &scope)),
         (
             Request::RegisterRoot {
                 root_id,
@@ -3970,11 +4056,7 @@ fn process_request(
             roots.register(root)?;
             roots.save(&state.registry_path)?;
             state.roots = roots;
-            Ok(serde_json::json!({
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "rootId": root_id,
-            }))
+            Ok(root_change_response(&root_id))
         }
         (
             Request::UnregisterRoot { root_id, .. },
@@ -3992,11 +4074,7 @@ fn process_request(
             roots.unregister(&root_id, caller.sid())?;
             roots.save(&state.registry_path)?;
             state.roots = roots;
-            Ok(serde_json::json!({
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "rootId": root_id,
-            }))
+            Ok(root_change_response(&root_id))
         }
         (
             Request::RegisterRegistryScope {
@@ -4027,11 +4105,7 @@ fn process_request(
             registry_scopes.register(scope)?;
             registry_scopes.save(&state.registry_scope_path)?;
             state.registry_scopes = registry_scopes;
-            Ok(serde_json::json!({
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "scopeId": scope_id,
-            }))
+            Ok(scope_change_response(&scope_id))
         }
         (
             Request::UnregisterRegistryScope { scope_id, .. },
@@ -4049,11 +4123,7 @@ fn process_request(
             registry_scopes.unregister(&scope_id, caller.sid())?;
             registry_scopes.save(&state.registry_scope_path)?;
             state.registry_scopes = registry_scopes;
-            Ok(serde_json::json!({
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "scopeId": scope_id,
-            }))
+            Ok(scope_change_response(&scope_id))
         }
         (
             Request::ApplyRegistrySet { manifest_path, .. },
@@ -4218,14 +4288,7 @@ fn process_request(
                 ));
             }
             active.state = ActiveJobState::Committing(receiver);
-            Ok(serde_json::json!({
-                "completedOperations": 0,
-                "jobId": job_id,
-                "ok": true,
-                "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-                "state": "committing",
-                "totalOperations": 1,
-            }))
+            Ok(committing_response(&job_id))
         }
         (
             Request::GetJobStatus { job_id, .. },
@@ -4316,14 +4379,11 @@ fn apply_registry_set_transaction(
         ));
     }
     remove_registry_transaction(&state.registry_transaction_path)?;
-    Ok(serde_json::json!({
-        "appliedValues": manifest.registry_set().values.len(),
-        "generation": manifest.registry_set().generation,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "scopeId": scope.scope_id(),
-        "state": "committed",
-    }))
+    Ok(registry_set_response(
+        scope.scope_id(),
+        manifest.registry_set().generation,
+        manifest.registry_set().values.len(),
+    ))
 }
 
 struct CommitActivity;
@@ -4390,38 +4450,14 @@ fn job_status_response(state: &mut ServiceState, job_id: &str) -> Result<serde_j
         )
     })?;
     let response = match &active.state {
-        ActiveJobState::Prepared(_) => serde_json::json!({
-            "completedOperations": 0,
-            "jobId": job_id,
-            "ok": true,
-            "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-            "state": "prepared",
-            "totalOperations": 1,
-        }),
-        ActiveJobState::Committing(_) => serde_json::json!({
-            "completedOperations": 0,
-            "jobId": job_id,
-            "ok": true,
-            "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-            "state": "committing",
-            "totalOperations": 1,
-        }),
+        ActiveJobState::Prepared(_) => prepared_job_status_response(job_id),
+        ActiveJobState::Committing(_) => committing_response(job_id),
         ActiveJobState::Completed {
             cleanup_pending,
             error,
             generation,
             state: job_state,
-        } => serde_json::json!({
-            "cleanupPending": cleanup_pending,
-            "completedOperations": 1,
-            "error": error.map(ErrorCode::as_str),
-            "generation": generation,
-            "jobId": job_id,
-            "ok": true,
-            "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-            "state": job_state,
-            "totalOperations": 1,
-        }),
+        } => completed_job_response(job_id, job_state, *cleanup_pending, *error, *generation),
     };
     // Keep a terminal result readable if its IPC response is lost. The next PrepareFileSet or
     // ApplyRegistrySet already replaces a completed job, so this does not reserve the service.
@@ -5537,7 +5573,9 @@ mod generation_tests {
         }
     }
 
-    fn service_state_with_receiver(receiver: Receiver<Result<CommitResult>>) -> ServiceState {
+    pub(super) fn service_state_with_receiver(
+        receiver: Receiver<Result<CommitResult>>,
+    ) -> ServiceState {
         ServiceState {
             data_directory: PathBuf::new(),
             generation_path: PathBuf::new(),

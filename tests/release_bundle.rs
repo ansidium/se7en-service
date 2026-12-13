@@ -38,5 +38,10 @@ fn production_bundle_from_environment_verifies_in_rust() {
     let entry = &file_set.files[0];
     assert_eq!(entry.path, SERVICE_BINARY_NAME);
     assert_eq!(entry.size, service_bytes.len() as u64);
-    assert_eq!(entry.sha256, format!("{:x}", Sha256::digest(service_bytes)));
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(service_bytes) {
+        use std::fmt::Write;
+        write!(&mut digest, "{byte:02x}").unwrap();
+    }
+    assert_eq!(entry.sha256, digest);
 }

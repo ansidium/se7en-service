@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.99.1"
 publish = false
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [dependencies]
 se7en-service-core.workspace = true
 se7en-service-file-set.workspace = true

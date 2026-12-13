@@ -17,7 +17,7 @@ se7en-service-core = { path = "crates/se7en-service-core" }
 
 [package]
 name = "seven-launcher-maintenance"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2024"
 rust-version = "1.99.1"
 publish = false

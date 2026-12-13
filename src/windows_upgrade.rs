@@ -1915,7 +1915,7 @@ mod path_contract_tests {
         let error = super::activate_staged_service_binary_at(&root.0, Some(erroneous_relative))
             .expect_err("erroneous Rockstar path must be rejected");
 
-        assert_eq!(error.code, super::ErrorCode::RootInvalid);
+        assert_eq!(error.code(), super::ErrorCode::RootInvalid);
         assert_eq!(
             fs::read(root.path(erroneous_relative)).expect("rejected service is untouched"),
             b"erroneous-canary"

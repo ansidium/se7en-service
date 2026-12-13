@@ -280,6 +280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "se7en-service-core"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -339,12 +348,13 @@ dependencies = [
 
 [[package]]
 name = "seven-launcher-maintenance"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "base64",
  "ed25519-dalek",
  "embed-resource",
  "lzma-rs",
+ "se7en-service-core",
  "serde",
  "serde_json",
  "sha2",

@@ -54,22 +54,42 @@ and review entry points.
 ## Build and check
 
 Use Windows 10 or later, Visual Studio Build Tools with the C++ toolchain and
-Windows SDK, and [Rustup](https://rustup.rs/). Run these commands from this
-repository's root. `rust-toolchain.toml` pins Rust and the Windows target;
-`Cargo.lock` pins the resolved dependencies.
+Windows SDK, and [Rustup](https://rustup.rs/). The `rust-toolchain.toml` file
+pins Rust and lists both Windows targets. `Cargo.lock` pins the dependencies.
+
+Run the following checks from the repository root. Start with the shipping
+target, `i686-pc-windows-msvc`. Repeat with `$target = 'x86_64-pc-windows-msvc'`
+to check x64. CI runs both targets. The x64 binaries are for verification only.
 
 ```powershell
+$target = 'i686-pc-windows-msvc'
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --target i686-pc-windows-msvc -- -D warnings
-cargo test --locked --workspace --target i686-pc-windows-msvc
-cargo build --release --locked --target i686-pc-windows-msvc
+cargo clippy --locked --workspace --all-targets --target $target -- -D warnings
+cargo test --locked --workspace --target $target
+cargo build --release --locked --target $target
+
+$previous = $env:SE7EN_RELEASE_BINARIES
+try {
+    $build = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+    $env:SE7EN_RELEASE_BINARIES = "$build/$target/release/service.exe;$build/$target/release/client.exe"
+    cargo test --locked --target $target --test pe_imports -- `
+        --ignored --exact release_binaries_from_environment_run_without_the_visual_cpp_redistributable
+} finally {
+    $env:SE7EN_RELEASE_BINARIES = $previous
+}
 ```
 
-`.cargo/config.toml` links the C runtime statically, so both executables run
-without the Visual C++ Redistributable. Do not override it with `RUSTFLAGS`:
-the build script rejects an MSVC build without `crt-static`. Dependent DLLs
-load only from System32 (`/DEPENDENTLOADFLAG:0x800`); `tests/pe_imports.rs`
-checks both properties.
+If a restricted local session cannot create the test pipe servers, use
+`cargo test --locked --workspace --target $target -- --skip windows::pipe::`
+for a partial check. Run the full tests for both targets in an elevated console
+to include the named pipe tests.
+
+`.cargo/config.toml` links the C runtime statically so both executables run
+without the Visual C++ Redistributable. Avoid overriding the flags with
+`RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`. The build script rejects an MSVC
+build without `crt-static`. The PE tests check runtime imports, System32-only
+DLL loading (`/DEPENDENTLOADFLAG:0x800`), Control Flow Guard and the application
+manifest for both executables.
 
 Cargo produces `target/i686-pc-windows-msvc/release/service.exe` and `client.exe`.
 The distribution names are `Se7enService.exe` and `Se7enServiceManager.exe`.

@@ -48,7 +48,7 @@ the service.
   trust information without online revocation retrieval.
 
 The implementation is in [`src/`](src/); the wire contract is in
-[`src/protocol.rs`](src/protocol.rs). See [SECURITY.md](SECURITY.md) for reporting
+[`se7en-service-protocol`](crates/se7en-service-protocol/src/lib.rs). See [SECURITY.md](SECURITY.md) for reporting
 and review entry points.
 
 ## Build and check
@@ -60,8 +60,8 @@ repository's root. `rust-toolchain.toml` pins Rust and the Windows target;
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets --target i686-pc-windows-msvc -- -D warnings
-cargo test --locked --target i686-pc-windows-msvc
+cargo clippy --locked --workspace --all-targets --target i686-pc-windows-msvc -- -D warnings
+cargo test --locked --workspace --target i686-pc-windows-msvc
 cargo build --release --locked --target i686-pc-windows-msvc
 ```
 

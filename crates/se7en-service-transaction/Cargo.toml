@@ -1,0 +1,14 @@
+[package]
+name = "se7en-service-transaction"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[dependencies]
+se7en-service-core.workspace = true
+se7en-service-file-set.workspace = true
+se7en-service-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

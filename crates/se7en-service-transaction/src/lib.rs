@@ -12,13 +12,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    ErrorCode, FileEntry, MAX_MANIFEST_BYTES, MaintenanceError, RegisteredRoot, Result,
-    VerifiedFileSet, canonical_json, decode_lower_hex,
-    file_set::validate_relative_path,
+pub mod roots;
+use roots::{DirectoryIdentity, RegisteredRoot, metadata_identity};
+use se7en_service_core::{
+    ErrorCode, MAX_MANIFEST_BYTES, MaintenanceError, Result, canonical_json, decode_lower_hex,
     parse_canonical,
-    roots::{DirectoryIdentity, metadata_identity},
 };
+use se7en_service_file_set::{FileEntry, VerifiedFileSet, validate_relative_path};
 
 const JOURNAL_SCHEMA: u64 = 1;
 const PRIVATE_JOBS_DIRECTORY: &str = "jobs";

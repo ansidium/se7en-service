@@ -289,6 +289,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "se7en-service-file-set"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "se7en-service-core",
+ "se7en-service-trust",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "se7en-service-protocol"
+version = "0.0.0"
+dependencies = [
+ "se7en-service-core",
+ "se7en-service-registry-set",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "se7en-service-registry-set"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "se7en-service-core",
+ "se7en-service-file-set",
+ "se7en-service-trust",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "se7en-service-transaction"
+version = "0.0.0"
+dependencies = [
+ "se7en-service-core",
+ "se7en-service-file-set",
+ "se7en-service-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "se7en-service-trust"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "se7en-service-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -348,13 +404,18 @@ dependencies = [
 
 [[package]]
 name = "seven-launcher-maintenance"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "base64",
  "ed25519-dalek",
  "embed-resource",
  "lzma-rs",
  "se7en-service-core",
+ "se7en-service-file-set",
+ "se7en-service-protocol",
+ "se7en-service-registry-set",
+ "se7en-service-transaction",
+ "se7en-service-trust",
  "serde",
  "serde_json",
  "sha2",

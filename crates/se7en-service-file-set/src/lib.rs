@@ -6,11 +6,12 @@ use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{
+use se7en_service_core::{
     ErrorCode, FILE_SET_SIGNING_DOMAIN, MAX_DECLARED_PAYLOAD_BYTES, MAX_FILE_ENTRIES,
     MAX_MANIFEST_BYTES, MAX_PATH_BYTES, MaintenanceError, Result, canonical_json, decode_lower_hex,
-    parse_canonical, sha256, signing_message, trust::VerifiedKeyring, valid_identifier,
+    parse_canonical, sha256, signing_message, valid_identifier,
 };
+use se7en_service_trust::VerifiedKeyring;
 
 const FILE_SET_KIND: &str = "7launcher-file-set-v1";
 const FILE_SET_SCHEMA: u64 = 1;
@@ -188,7 +189,8 @@ fn validate_file_set(file_set: &FileSet, expected_product_id: &str) -> Result<()
     Ok(())
 }
 
-pub(crate) fn validate_relative_path(path: &str) -> Result<()> {
+/// Internal contract helper shared by the service crates.
+pub fn validate_relative_path(path: &str) -> Result<()> {
     if path.is_empty()
         || path.len() > MAX_PATH_BYTES
         || path.starts_with('/')

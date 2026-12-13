@@ -9,9 +9,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AllowedRegistryValue, ErrorCode, MaintenanceError, Result, canonical_json, parse_canonical,
-    registry_set::validate_allowed_registry_values, valid_identifier,
+use crate::{AllowedRegistryValue, validate_allowed_registry_values};
+use se7en_service_core::{
+    ErrorCode, MaintenanceError, Result, canonical_json, parse_canonical, valid_identifier,
 };
 
 const REGISTRY_SCOPE_REGISTRY_KIND: &str = "7launcher-maintenance-registry-scopes-v1";
@@ -179,7 +179,8 @@ impl RegistryScopeRegistry {
         Ok(scope)
     }
 
-    pub(crate) fn resolve_registered(&self, scope_id: &str) -> Result<&RegisteredRegistryScope> {
+    /// Internal contract helper shared by the service crates.
+    pub fn resolve_registered(&self, scope_id: &str) -> Result<&RegisteredRegistryScope> {
         self.scopes.get(scope_id).ok_or_else(|| {
             MaintenanceError::new(
                 ErrorCode::RegistryScopeNotFound,
@@ -288,7 +289,8 @@ impl RegistryScopeRegistry {
     }
 }
 
-pub(crate) fn validate_registry_subkey(value: &str) -> Result<()> {
+/// Internal contract helper shared by the service crates.
+pub fn validate_registry_subkey(value: &str) -> Result<()> {
     if value.len() > MAX_REGISTRY_SUBKEY_BYTES
         || !value.starts_with("SOFTWARE\\")
         || value.ends_with('\\')

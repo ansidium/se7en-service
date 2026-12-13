@@ -6,7 +6,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{
+use se7en_service_core::{
     ErrorCode, KEYRING_SIGNING_DOMAIN, MAX_MANIFEST_BYTES, MaintenanceError,
     OFFLINE_ROOT_PUBLIC_KEY, Result, canonical_json, decode_lower_hex, parse_canonical, sha256,
     signing_message, valid_identifier,
@@ -58,7 +58,8 @@ impl VerifiedKeyring {
         self.digest
     }
 
-    pub(crate) fn release_verifying_key(&self, key_id: &str) -> Result<VerifyingKey> {
+    /// Internal contract helper shared by the service crates.
+    pub fn release_verifying_key(&self, key_id: &str) -> Result<VerifyingKey> {
         let release_key = self
             .keyring
             .release_keys

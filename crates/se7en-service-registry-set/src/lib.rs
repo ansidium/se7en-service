@@ -7,12 +7,15 @@ use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{
-    ErrorCode, GenerationRecord, MAX_REGISTRY_BINARY_BYTES, MAX_REGISTRY_ENTRIES,
-    MAX_REGISTRY_SET_BYTES, MAX_REGISTRY_STRING_BYTES, MAX_REGISTRY_VALUE_NAME_BYTES,
-    MaintenanceError, REGISTRY_SET_SIGNING_DOMAIN, Result, canonical_json, decode_lower_hex,
-    parse_canonical, sha256, signing_message, trust::VerifiedKeyring, valid_identifier,
+pub mod registry_scopes;
+use se7en_service_core::{
+    ErrorCode, MAX_REGISTRY_BINARY_BYTES, MAX_REGISTRY_ENTRIES, MAX_REGISTRY_SET_BYTES,
+    MAX_REGISTRY_STRING_BYTES, MAX_REGISTRY_VALUE_NAME_BYTES, MaintenanceError,
+    REGISTRY_SET_SIGNING_DOMAIN, Result, canonical_json, decode_lower_hex, parse_canonical, sha256,
+    signing_message, valid_identifier,
 };
+use se7en_service_file_set::GenerationRecord;
+use se7en_service_trust::VerifiedKeyring;
 
 const REGISTRY_SET_KIND: &str = "7launcher-registry-set-v1";
 const REGISTRY_SET_SCHEMA: u64 = 1;
@@ -234,7 +237,8 @@ fn validate_registry_set(
     Ok(())
 }
 
-pub(crate) fn decode_registry_binary(data: &str) -> Result<Vec<u8>> {
+/// Internal contract helper shared by the service crates.
+pub fn decode_registry_binary(data: &str) -> Result<Vec<u8>> {
     const MAX_ENCODED_BYTES: usize = MAX_REGISTRY_BINARY_BYTES.div_ceil(3) * 4;
     if data.len() > MAX_ENCODED_BYTES || !data.is_ascii() {
         return Err(MaintenanceError::new(

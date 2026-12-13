@@ -18,12 +18,13 @@ to the appropriate release.
 
 | Boundary | Implementation |
 | --- | --- |
-| Strict IPC parsing and request limits | `src/protocol.rs` |
+| Strict IPC parsing and request limits | `crates/se7en-service-protocol/src/lib.rs` |
+| Canonical encoding, limits and signature domains | `crates/se7en-service-core/src/lib.rs` |
 | Caller identity, authorization and named pipe | `src/windows.rs`, `src/windows_pipe.rs` |
 | Launcher update without the service (user token) | `src/windows/direct_update.rs` |
-| Signed keyrings, file sets and registry sets | `src/trust.rs`, `src/file_set.rs`, `src/registry_set.rs` |
-| Registered paths and registry scopes | `src/roots.rs`, `src/registry_scopes.rs` |
-| Transactions and recovery | `src/transaction.rs` |
+| Signed keyrings, file sets and registry sets | `crates/se7en-service-trust/src/lib.rs`, `crates/se7en-service-file-set/src/lib.rs`, `crates/se7en-service-registry-set/src/lib.rs` |
+| Registered paths and registry scopes | `crates/se7en-service-transaction/src/roots.rs`, `crates/se7en-service-registry-set/src/registry_scopes.rs` |
+| Transactions and recovery | `crates/se7en-service-transaction/src/lib.rs` |
 | Protected data directory and system folder lookup | `src/windows_data_directory.rs` |
 | Service installation, upgrade and removal | `src/service_upgrade.rs`, `src/windows_upgrade.rs`, `installer/SE7ENService.iss` |
 | Manager commands and launcher restart | `src/bin/client.rs` |

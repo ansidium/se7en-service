@@ -9,10 +9,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ErrorCode, MaintenanceError, Result, canonical_json, parse_canonical, protocol::RootKind,
-    valid_identifier,
+use se7en_service_core::{
+    ErrorCode, MaintenanceError, Result, canonical_json, parse_canonical, valid_identifier,
 };
+use se7en_service_protocol::RootKind;
 
 const ROOT_REGISTRY_KIND: &str = "7launcher-maintenance-roots-v1";
 const ROOT_REGISTRY_SCHEMA: u64 = 1;
@@ -55,7 +55,8 @@ pub struct RegisteredRoot {
 }
 
 impl RegisteredRoot {
-    pub(crate) fn from_canonical_identity(
+    /// Internal contract helper shared by the service crates.
+    pub fn from_canonical_identity(
         root_id: impl Into<String>,
         product_id: impl Into<String>,
         root_kind: RootKind,

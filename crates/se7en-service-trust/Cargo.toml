@@ -1,0 +1,12 @@
+[package]
+name = "se7en-service-trust"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[dependencies]
+ed25519-dalek.workspace = true
+se7en-service-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

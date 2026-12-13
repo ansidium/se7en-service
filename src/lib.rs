@@ -2,15 +2,15 @@
 
 //! Narrow, offline maintenance contract shared by the Windows service and its clients.
 
-pub mod file_set;
-pub mod protocol;
-pub mod registry_scopes;
-pub mod registry_set;
-pub mod roots;
+pub use se7en_service_file_set as file_set;
+pub use se7en_service_protocol as protocol;
+pub use se7en_service_registry_set as registry_set;
+pub use se7en_service_registry_set::registry_scopes;
+pub use se7en_service_transaction::roots;
 pub mod service_log;
 pub mod service_upgrade;
-pub mod transaction;
-pub mod trust;
+pub use se7en_service_transaction as transaction;
+pub use se7en_service_trust as trust;
 #[cfg(windows)]
 pub mod windows;
 

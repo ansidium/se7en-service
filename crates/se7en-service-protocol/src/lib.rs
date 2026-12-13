@@ -2,10 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AllowedRegistryValue, ErrorCode, MAX_IPC_MESSAGE_BYTES, MAX_PATH_BYTES, MaintenanceError,
-    RegistryView, Result, registry_set::validate_allowed_registry_values, valid_identifier,
+use se7en_service_core::{
+    ErrorCode, MAX_IPC_MESSAGE_BYTES, MAX_PATH_BYTES, MaintenanceError, Result, valid_identifier,
     valid_job_identifier,
+};
+use se7en_service_registry_set::{
+    AllowedRegistryValue, registry_scopes::RegistryView, validate_allowed_registry_values,
 };
 
 pub const PROTOCOL_MAJOR: u16 = 1;

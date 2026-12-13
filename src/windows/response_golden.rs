@@ -4,22 +4,21 @@
 // performing any filesystem or registry operation on behalf of a client.
 use super::*;
 use crate::{AllowedRegistryValue, RegistryValueKind, protocol::RootKind};
-use serde_json::Value;
 
 const JOB: &str = "game-sample-app-7-digest";
 const SID: &str = "S-1-5-21-1000";
 
-fn status_after_commit(outcome: Option<Result<CommitResult>>) -> Value {
+fn status_after_commit(outcome: Option<Result<CommitResult>>) -> Reply {
     // An empty channel with a live sender represents a commit in progress.
     let (sender, receiver) = mpsc::sync_channel(1);
     if let Some(result) = outcome {
         sender.send(result).unwrap();
     }
     let mut state = generation_tests::service_state_with_receiver(receiver);
-    job_status_response(&mut state, JOB).unwrap()
+    Reply::Job(job_status_response(&mut state, JOB).unwrap())
 }
 
-fn cases() -> [(&'static str, Value); 18] {
+fn cases() -> [(&'static str, Reply); 18] {
     // The constructors validate fixed metadata in memory, without opening a path or key.
     let root = RegisteredRoot::from_canonical_identity(
         "library-d",
@@ -78,8 +77,14 @@ fn cases() -> [(&'static str, Value); 18] {
             registry_set_response(scope.scope_id(), 7, 1),
         ),
         ("prepare_file_set", prepare_response(JOB)),
-        ("commit_job", committing_response(JOB)),
-        ("job_prepared", prepared_job_status_response(JOB)),
+        (
+            "commit_job",
+            Reply::Job(active_job_response(JOB, "committing")),
+        ),
+        (
+            "job_prepared",
+            Reply::Job(active_job_response(JOB, "prepared")),
+        ),
         ("job_committing", status_after_commit(None)),
         ("job_committed", committed(false)),
         ("job_committed_cleanup_pending", committed(true)),
@@ -116,11 +121,16 @@ fn responses() -> Vec<(PathBuf, Vec<u8>)> {
                 name,
                 "get_status" | "get_root_status" | "get_registry_scope_status"
             ) {
-                let version = value.get_mut("serviceVersion").expect("serviceVersion");
-                assert_eq!(version.as_str(), Some(env!("CARGO_PKG_VERSION")), "{name}");
-                *version = Value::String("<version>".into());
+                let version = match &mut value {
+                    Reply::Status(v) => &mut v.service_version,
+                    Reply::RootStatus(v) => &mut v.service_version,
+                    Reply::ScopeStatus(v) => &mut v.service_version,
+                    _ => panic!("missing service version in {name}"),
+                };
+                assert_eq!(version.as_str(), env!("CARGO_PKG_VERSION"), "{name}");
+                *version = "<version>".into();
             }
-            let bytes = serde_json::to_vec(&value).unwrap();
+            let bytes = response::encode_response(&value).unwrap();
             assert!(bytes.len() <= MAX_IPC_MESSAGE_BYTES, "{name}");
             (dir.join(format!("{name}.json")), bytes)
         })

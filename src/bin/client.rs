@@ -14,7 +14,7 @@ mod windows_client {
 
     use seven_launcher_maintenance::{
         AllowedRegistryValue, MaintenanceError, RegistryValueKind, RegistryView,
-        protocol::{Request, RootKind},
+        protocol::{PROTOCOL_MAJOR, Request, RootKind},
         service_upgrade::ServiceVersion,
         windows::{
             LauncherProcess, call_shared_service, confirm_and_elevate_service_removal,
@@ -74,12 +74,14 @@ mod windows_client {
         let mut arguments = std::env::args_os().skip(1);
         let command = required(&mut arguments, "command")?;
         let request = match command.to_str() {
-            Some("status") => Some(Request::GetStatus { protocol_major: 1 }),
+            Some("status") => Some(Request::GetStatus {
+                protocol_major: PROTOCOL_MAJOR,
+            }),
             Some("root-status") => {
                 let root_id = required_text(&mut arguments, "root ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::GetRootStatus {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     root_id,
                 })
             }
@@ -87,7 +89,7 @@ mod windows_client {
                 let scope_id = required_text(&mut arguments, "registry scope ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::GetRegistryScopeStatus {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     scope_id,
                 })
             }
@@ -103,7 +105,7 @@ mod windows_client {
                 let path = required_path(&mut arguments, "root path")?;
                 ensure_finished(arguments)?;
                 Some(Request::RegisterRoot {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     root_id,
                     product_id,
                     root_kind,
@@ -114,7 +116,7 @@ mod windows_client {
                 let root_id = required_text(&mut arguments, "root ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::UnregisterRoot {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     root_id,
                 })
             }
@@ -148,7 +150,7 @@ mod windows_client {
                     return Err("registry scope requires at least one name/type pair".to_owned());
                 }
                 Some(Request::RegisterRegistryScope {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     scope_id,
                     product_id,
                     view,
@@ -160,7 +162,7 @@ mod windows_client {
                 let scope_id = required_text(&mut arguments, "registry scope ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::UnregisterRegistryScope {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     scope_id,
                 })
             }
@@ -170,7 +172,7 @@ mod windows_client {
                     path_to_text(required_path(&mut arguments, "RegistrySet manifest path")?)?;
                 ensure_finished(arguments)?;
                 Some(Request::ApplyRegistrySet {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     scope_id,
                     manifest_path,
                 })
@@ -181,7 +183,7 @@ mod windows_client {
                 let staging_path = path_to_text(required_path(&mut arguments, "staging path")?)?;
                 ensure_finished(arguments)?;
                 Some(Request::PrepareFileSet {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     root_id,
                     manifest_path,
                     staging_path,
@@ -191,7 +193,7 @@ mod windows_client {
                 let job_id = required_text(&mut arguments, "job ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::CommitJob {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     job_id,
                 })
             }
@@ -199,7 +201,7 @@ mod windows_client {
                 let job_id = required_text(&mut arguments, "job ID")?;
                 ensure_finished(arguments)?;
                 Some(Request::GetJobStatus {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     job_id,
                 })
             }
@@ -218,7 +220,7 @@ mod windows_client {
                 validate_restart_executable(&restart)?;
                 let process = LauncherProcess::open(process_id).map_err(display_error)?;
                 let status_request = Request::GetJobStatus {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     job_id: job_id.clone(),
                 };
                 if call_checked(&status_request)?
@@ -361,7 +363,9 @@ mod windows_client {
             }
             Some("service-compatible") => {
                 ensure_finished(arguments)?;
-                let response = call_checked(&Request::GetStatus { protocol_major: 1 })?;
+                let response = call_checked(&Request::GetStatus {
+                    protocol_major: PROTOCOL_MAJOR,
+                })?;
                 ensure_service_compatible(&response)?;
                 print_response(&response)?;
                 None
@@ -629,7 +633,7 @@ mod windows_client {
     ) -> std::result::Result<serde_json::Value, String> {
         // A lost Commit response is ambiguous: inspect the job, never send Commit twice.
         let response = call(&Request::CommitJob {
-            protocol_major: 1,
+            protocol_major: PROTOCOL_MAJOR,
             job_id: job_id.to_owned(),
         });
         wait_for_job_completion(job_id, response, call)
@@ -645,7 +649,7 @@ mod windows_client {
             response,
             || {
                 call(&Request::GetJobStatus {
-                    protocol_major: 1,
+                    protocol_major: PROTOCOL_MAJOR,
                     job_id: job_id.to_owned(),
                 })
             },

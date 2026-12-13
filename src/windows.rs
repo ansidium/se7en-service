@@ -131,7 +131,7 @@ use crate::{
     decode_lower_hex,
     file_set::FileEntry,
     parse_canonical,
-    protocol::Request,
+    protocol::{PROTOCOL_MAJOR, Request, response},
     registry_scopes::{RegisteredRegistryScope, RegistryScopeRegistry, validate_registry_subkey},
     roots::{DirectoryIdentity, RegisteredRoot, RootRegistry},
     service_log::ServiceLog,
@@ -674,6 +674,11 @@ fn running_service_process_id(service: &ServiceHandle) -> Option<u32> {
 
 /// Sends one typed IPC v1 request and returns one bounded JSON response.
 pub fn call_shared_service(request: &Request) -> Result<serde_json::Value> {
+    call_shared_service_typed(request)
+}
+
+/// Sends one request, preserving the original wire bytes until typed decoding.
+pub fn call_shared_service_typed<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T> {
     let service = open_and_start_shared_service()?;
     let pipe = pipe::open_verified_client(PIPE_NAME, PIPE_READY_TIMEOUT, || {
         running_service_process_id(&service)
@@ -691,20 +696,7 @@ pub fn call_shared_service(request: &Request) -> Result<serde_json::Value> {
         ));
     }
     let response = transact_pipe_message(raw_handle(&pipe), &encoded)?;
-    let response: serde_json::Value = serde_json::from_slice(&response).map_err(|_| {
-        MaintenanceError::new(ErrorCode::ProtocolInvalid, "IPC response is not JSON")
-    })?;
-    if response
-        .get("protocolMajor")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(crate::protocol::PROTOCOL_MAJOR))
-    {
-        return Err(MaintenanceError::new(
-            ErrorCode::ProtocolVersion,
-            "shared service returned an incompatible protocol major",
-        ));
-    }
-    Ok(response)
+    response::decode_response(&response)
 }
 
 fn transact_pipe_message(pipe: HANDLE, request: &[u8]) -> Result<Vec<u8>> {
@@ -3716,7 +3708,10 @@ fn request_kind(request: &Request) -> RequestKind {
 }
 
 /// Identifiers of a successful mutation, never paths or payloads.
-fn mutation_summary(response: &serde_json::Value) -> String {
+fn mutation_summary(reply: &impl Serialize) -> String {
+    let Ok(response) = serde_json::to_value(reply) else {
+        return String::new();
+    };
     ["rootId", "scopeId", "jobId", "state", "generation"]
         .iter()
         .filter_map(|key| response.get(key).map(|value| format!("{key}={value}")))
@@ -3753,24 +3748,18 @@ fn report_service_event(message: &str) {
 }
 
 /// Writes one JSON response, or drops a connection whose response cannot be encoded in bounds.
-fn respond(
-    server: &mut PipeServer,
-    slot: usize,
-    response: Result<serde_json::Value>,
-) -> Result<()> {
+fn respond(server: &mut PipeServer, slot: usize, response: Result<Reply>) -> Result<()> {
     let value = response.unwrap_or_else(|error| maintenance_error_response(&error));
-    match serde_json::to_vec(&value) {
+    match response::encode_response(&value) {
         // A client that disconnected or stopped reading only loses its own response.
-        Ok(encoded) if encoded.len() <= MAX_IPC_MESSAGE_BYTES => {
-            server.respond(slot, &encoded).map(|_| ())
-        }
+        Ok(encoded) => server.respond(slot, &encoded).map(|_| ()),
         _ => server.release(slot),
     }
 }
 
 /// Result of request processing on the service thread.
 enum Dispatch {
-    Respond(serde_json::Value),
+    Respond(Reply),
     /// A verified PrepareFileSet request whose staging, signature, and hashing work runs on a
     /// worker thread while the service keeps answering status requests.
     Prepare(Box<PrepareWork>),
@@ -3844,7 +3833,7 @@ fn run_prepare(pipe: HANDLE, work: PrepareWork) -> Result<PreparedOutcome> {
     })
 }
 
-fn finish_prepare(state: &mut ServiceState, outcome: PreparedOutcome) -> Result<serde_json::Value> {
+fn finish_prepare(state: &mut ServiceState, outcome: PreparedOutcome) -> Result<Reply> {
     let job_id = outcome.prepared.job_id().to_owned();
     state.generations.accept(&outcome.root_id, outcome.record)?;
     state.generations.save(&state.generation_path)?;
@@ -3856,110 +3845,116 @@ fn finish_prepare(state: &mut ServiceState, outcome: PreparedOutcome) -> Result<
     Ok(prepare_response(&job_id))
 }
 
-// Keep response construction independent of the authenticated pipe and mutations.
-fn prepare_response(job_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "jobId": job_id,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "state": "prepared",
+// Successful results of dispatch are typed until the final wire encoding.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply {
+    Status(response::StatusResponse),
+    RootStatus(response::RootStatusResponse),
+    ScopeStatus(response::RegistryScopeStatusResponse),
+    RootChange(response::RootRegistrationResponse),
+    ScopeChange(response::RegistryScopeRegistrationResponse),
+    RegistrySet(response::RegistrySetResponse),
+    Prepare(response::PrepareResponse),
+    Job(response::JobStatusResponse),
+    Error(response::ErrorResponse),
+}
+
+fn capabilities() -> Vec<String> {
+    vec!["file-set-v1".into(), "registry-set-v1".into()]
+}
+
+fn prepare_response(job_id: &str) -> Reply {
+    Reply::Prepare(response::PrepareResponse {
+        job_id: job_id.into(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        state: "prepared".into(),
     })
 }
 
-fn status_response(scope_count: usize, root_count: usize) -> serde_json::Value {
-    serde_json::json!({
-        "capabilities": ["file-set-v1", "registry-set-v1"],
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "registeredRegistryScopeCount": scope_count,
-        "registeredRootCount": root_count,
-        "serviceVersion": env!("CARGO_PKG_VERSION"),
+fn status_response(scope_count: usize, root_count: usize) -> Reply {
+    Reply::Status(response::StatusResponse {
+        capabilities: capabilities(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        registered_registry_scope_count: scope_count,
+        registered_root_count: root_count,
+        service_version: env!("CARGO_PKG_VERSION").into(),
     })
 }
 
-fn root_status_response(root_id: &str, root: &RegisteredRoot) -> serde_json::Value {
-    serde_json::json!({
-        "capabilities": ["file-set-v1", "registry-set-v1"],
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "registeredRoot": {
-            "path": root.canonical_path(),
-            "productId": root.product_id(),
-            "rootId": root_id,
-            "rootKind": root.root_kind(),
+fn root_status_response(root_id: &str, root: &RegisteredRoot) -> Reply {
+    Reply::RootStatus(response::RootStatusResponse {
+        capabilities: capabilities(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        registered_root: response::RegisteredRootInfo {
+            path: root.canonical_path().to_path_buf(),
+            product_id: root.product_id().into(),
+            root_id: root_id.into(),
+            root_kind: root.root_kind(),
         },
-        "serviceVersion": env!("CARGO_PKG_VERSION"),
+        service_version: env!("CARGO_PKG_VERSION").into(),
     })
 }
 
-fn scope_status_response(scope_id: &str, scope: &RegisteredRegistryScope) -> serde_json::Value {
-    serde_json::json!({
-        "capabilities": ["file-set-v1", "registry-set-v1"],
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "registeredRegistryScope": {
-            "allowedValues": scope.allowed_values(),
-            "hive": "localMachine",
-            "productId": scope.product_id(),
-            "scopeId": scope_id,
-            "subkey": scope.subkey(),
-            "view": scope.view(),
+fn scope_status_response(scope_id: &str, scope: &RegisteredRegistryScope) -> Reply {
+    Reply::ScopeStatus(response::RegistryScopeStatusResponse {
+        capabilities: capabilities(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        registered_registry_scope: response::RegisteredRegistryScopeInfo {
+            allowed_values: scope.allowed_values().to_vec(),
+            hive: "localMachine".into(),
+            product_id: scope.product_id().into(),
+            scope_id: scope_id.into(),
+            subkey: scope.subkey().into(),
+            view: scope.view(),
         },
-        "serviceVersion": env!("CARGO_PKG_VERSION"),
+        service_version: env!("CARGO_PKG_VERSION").into(),
     })
 }
 
-fn root_change_response(root_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "rootId": root_id,
+fn root_change_response(root_id: &str) -> Reply {
+    Reply::RootChange(response::RootRegistrationResponse {
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        root_id: root_id.into(),
     })
 }
 
-fn scope_change_response(scope_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "scopeId": scope_id,
+fn scope_change_response(scope_id: &str) -> Reply {
+    Reply::ScopeChange(response::RegistryScopeRegistrationResponse {
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        scope_id: scope_id.into(),
     })
 }
 
-fn registry_set_response(
-    scope_id: &str,
-    generation: u64,
-    applied_values: usize,
-) -> serde_json::Value {
-    serde_json::json!({
-        "appliedValues": applied_values,
-        "generation": generation,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "scopeId": scope_id,
-        "state": "committed",
+fn registry_set_response(scope_id: &str, generation: u64, applied_values: usize) -> Reply {
+    Reply::RegistrySet(response::RegistrySetResponse {
+        applied_values,
+        generation,
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        scope_id: scope_id.into(),
+        state: "committed".into(),
     })
 }
 
-fn prepared_job_status_response(job_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "completedOperations": 0,
-        "jobId": job_id,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "state": "prepared",
-        "totalOperations": 1,
-    })
-}
-
-fn committing_response(job_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "completedOperations": 0,
-        "jobId": job_id,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "state": "committing",
-        "totalOperations": 1,
-    })
+fn active_job_response(job_id: &str, state: &str) -> response::JobStatusResponse {
+    response::JobStatusResponse {
+        cleanup_pending: None,
+        completed_operations: 0,
+        error: None,
+        generation: None,
+        job_id: job_id.into(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        state: state.into(),
+        total_operations: 1,
+    }
 }
 
 fn completed_job_response(
@@ -3968,27 +3963,27 @@ fn completed_job_response(
     cleanup_pending: bool,
     error: Option<ErrorCode>,
     generation: Option<u64>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "cleanupPending": cleanup_pending,
-        "completedOperations": 1,
-        "error": error.map(ErrorCode::as_str),
-        "generation": generation,
-        "jobId": job_id,
-        "ok": true,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "state": job_state,
-        "totalOperations": 1,
-    })
+) -> response::JobStatusResponse {
+    response::JobStatusResponse {
+        cleanup_pending: Some(cleanup_pending),
+        completed_operations: 1,
+        error,
+        generation,
+        job_id: job_id.into(),
+        ok: true,
+        protocol_major: PROTOCOL_MAJOR,
+        state: job_state.into(),
+        total_operations: 1,
+    }
 }
 
-fn maintenance_error_response(error: &MaintenanceError) -> serde_json::Value {
-    serde_json::json!({
-        "detail": error.detail(),
-        "error": error.code().as_str(),
-        "ok": false,
-        "protocolMajor": crate::protocol::PROTOCOL_MAJOR,
-        "win32Status": error.platform_status(),
+fn maintenance_error_response(error: &MaintenanceError) -> Reply {
+    Reply::Error(response::ErrorResponse {
+        detail: error.detail().into(),
+        error: error.code(),
+        ok: false,
+        protocol_major: PROTOCOL_MAJOR,
+        win32_status: error.platform_status(),
     })
 }
 
@@ -4288,14 +4283,14 @@ fn process_request(
                 ));
             }
             active.state = ActiveJobState::Committing(receiver);
-            Ok(committing_response(&job_id))
+            Ok(Reply::Job(active_job_response(&job_id, "committing")))
         }
         (
             Request::GetJobStatus { job_id, .. },
             AuthorizedRequest::GetJobStatus {
                 job_id: authorized_job_id,
             },
-        ) if job_id == authorized_job_id => job_status_response(state, &job_id),
+        ) if job_id == authorized_job_id => job_status_response(state, &job_id).map(Reply::Job),
         _ => Err(MaintenanceError::new(
             ErrorCode::ProtocolInvalid,
             "request and authorization decision did not match",
@@ -4308,7 +4303,7 @@ fn apply_registry_set_transaction(
     state: &mut ServiceState,
     scope: &RegisteredRegistryScope,
     manifest: &crate::VerifiedRegistrySet,
-) -> Result<serde_json::Value> {
+) -> Result<Reply> {
     let (key, mut journal) = create_registry_transaction(scope, &manifest.registry_set().values)?;
     write_registry_transaction(&state.registry_transaction_path, &journal)?;
 
@@ -4441,7 +4436,10 @@ fn refresh_active_job(state: &mut ServiceState) {
     }
 }
 
-fn job_status_response(state: &mut ServiceState, job_id: &str) -> Result<serde_json::Value> {
+fn job_status_response(
+    state: &mut ServiceState,
+    job_id: &str,
+) -> Result<response::JobStatusResponse> {
     refresh_active_job(state);
     let active = state.active_job.as_ref().ok_or_else(|| {
         MaintenanceError::new(
@@ -4450,8 +4448,8 @@ fn job_status_response(state: &mut ServiceState, job_id: &str) -> Result<serde_j
         )
     })?;
     let response = match &active.state {
-        ActiveJobState::Prepared(_) => prepared_job_status_response(job_id),
-        ActiveJobState::Committing(_) => committing_response(job_id),
+        ActiveJobState::Prepared(_) => active_job_response(job_id, "prepared"),
+        ActiveJobState::Committing(_) => active_job_response(job_id, "committing"),
         ActiveJobState::Completed {
             cleanup_pending,
             error,
@@ -5608,8 +5606,8 @@ mod generation_tests {
             .unwrap();
         let mut state = service_state_with_receiver(receiver);
         let response = job_status_response(&mut state, "game-sample-app-7-digest").unwrap();
-        assert_eq!(response["state"], "committed");
-        assert_eq!(response["completedOperations"], 1);
+        assert_eq!(response.state, "committed");
+        assert_eq!(response.completed_operations, 1);
         assert!(state.active_job.is_some());
         assert_eq!(
             job_status_response(&mut state, "game-sample-app-7-digest").unwrap(),
@@ -5627,8 +5625,8 @@ mod generation_tests {
             .unwrap();
         let mut state = service_state_with_receiver(receiver);
         let response = job_status_response(&mut state, "game-sample-app-7-digest").unwrap();
-        assert_eq!(response["state"], "rolledBack");
-        assert_eq!(response["error"], ErrorCode::TransactionIo.as_str());
+        assert_eq!(response.state, "rolledBack");
+        assert_eq!(response.error, Some(ErrorCode::TransactionIo));
         assert!(state.active_job.is_some());
         assert_eq!(
             job_status_response(&mut state, "game-sample-app-7-digest").unwrap(),
@@ -5646,8 +5644,8 @@ mod generation_tests {
             .unwrap();
         let mut state = service_state_with_receiver(receiver);
         let response = job_status_response(&mut state, "game-sample-app-7-digest").unwrap();
-        assert_eq!(response["state"], "failed");
-        assert_eq!(response["error"], ErrorCode::RecoveryIncomplete.as_str());
+        assert_eq!(response.state, "failed");
+        assert_eq!(response.error, Some(ErrorCode::RecoveryIncomplete));
         assert_eq!(
             job_status_response(&mut state, "game-sample-app-7-digest").unwrap(),
             response
@@ -5660,8 +5658,8 @@ mod generation_tests {
         drop(sender);
         let mut state = service_state_with_receiver(receiver);
         let response = job_status_response(&mut state, "game-sample-app-7-digest").unwrap();
-        assert_eq!(response["state"], "failed");
-        assert_eq!(response["error"], ErrorCode::RecoveryIncomplete.as_str());
+        assert_eq!(response.state, "failed");
+        assert_eq!(response.error, Some(ErrorCode::RecoveryIncomplete));
     }
 
     #[test]
@@ -5769,6 +5767,8 @@ mod registry_transaction_tests {
             5,
         ));
 
+        let bytes = response::encode_response(&response).unwrap();
+        let response: serde_json::Value = response::decode_response(&bytes).unwrap();
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"], "E_REGISTRY_SCOPE_UNAUTHORIZED");
         assert_eq!(

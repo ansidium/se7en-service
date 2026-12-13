@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod response;
+
 use serde::{Deserialize, Serialize};
 
 use se7en_service_core::{

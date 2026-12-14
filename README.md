@@ -28,6 +28,9 @@ the service.
 
 ## Security design
 
+[ADR 0001](docs/adr/0001-keyring-v2-hybrid-signatures.md) proposes hybrid
+signatures for a future keyring v2. The current service implements v1.
+
 - Windows pipe impersonation supplies the caller's identity. Root and registry
   scope registration require an elevated administrator token; jobs enforce
   their ownership and access rules.
